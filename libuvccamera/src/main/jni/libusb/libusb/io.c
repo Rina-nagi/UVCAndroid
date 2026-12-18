@@ -23,6 +23,10 @@
 
 #include "libusbi.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 /**
  * \page libusb_io Synchronous and asynchronous device I/O
  *
@@ -2792,6 +2796,7 @@ void usbi_handle_disconnect(struct libusb_device_handle *dev_handle)
 	struct libusb_context *ctx = HANDLE_CTX(dev_handle);
 	struct usbi_transfer *cur;
 	struct usbi_transfer *to_cancel;
+	int cancelled = 0;
 
 	usbi_dbg(ctx, "device %d.%d",
 		dev_handle->dev->bus_number, dev_handle->dev->device_address);
@@ -2809,7 +2814,7 @@ void usbi_handle_disconnect(struct libusb_device_handle *dev_handle)
 	 *    flying_transfers_lock to remove it, so we ignore it
 	 */
 
-//	while (1) {
+	while (1) {
 		to_cancel = NULL;
 		usbi_mutex_lock(&ctx->flying_transfers_lock);
 		for_each_transfer(ctx, cur) {
@@ -2826,7 +2831,7 @@ void usbi_handle_disconnect(struct libusb_device_handle *dev_handle)
 		usbi_mutex_unlock(&ctx->flying_transfers_lock);
 
 		if (!to_cancel)
-			return;
+			break;
 
 		usbi_dbg(ctx, "cancelling transfer %p from disconnect",
 			 USBI_TRANSFER_TO_LIBUSB_TRANSFER(to_cancel));
@@ -2835,5 +2840,9 @@ void usbi_handle_disconnect(struct libusb_device_handle *dev_handle)
 		usbi_backend.clear_transfer_priv(to_cancel);
 		usbi_mutex_unlock(&to_cancel->lock);
 		usbi_handle_transfer_completion(to_cancel, LIBUSB_TRANSFER_NO_DEVICE);
-//	}
+		cancelled++;
+	}
+#ifdef __ANDROID__
+	__android_log_print(ANDROID_LOG_WARN, "Pikapo", "采集卡掉线收尾：收了 %d 个传输", cancelled);
+#endif
 }

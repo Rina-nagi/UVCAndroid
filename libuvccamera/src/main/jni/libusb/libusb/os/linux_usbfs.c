@@ -2659,7 +2659,6 @@ static int reap_for_handle(struct libusb_device_handle *handle)
 	struct libusb_transfer *transfer;
 
 	r = ioctl(hpriv->fd, IOCTL_USBFS_REAPURBNDELAY, &urb);
-	usbi_dbg(HANDLE_CTX(handle), "reap_for_handle reap r=%d, errno=%d", r, errno);
 	if (r < 0) {
 		if (errno == EAGAIN)
 			return 1;
@@ -2668,11 +2667,6 @@ static int reap_for_handle(struct libusb_device_handle *handle)
 
 		usbi_err(HANDLE_CTX(handle), "reap failed, errno=%d", errno);
 		return LIBUSB_ERROR_IO;
-	} else {
-	    if (urb->status == -ENODEV || urb->status == -ESHUTDOWN){
-            usbi_dbg(NULL, "device removed");
-            return LIBUSB_ERROR_NO_DEVICE;
-	    }
 	}
 
 	itransfer = urb->usercontext;

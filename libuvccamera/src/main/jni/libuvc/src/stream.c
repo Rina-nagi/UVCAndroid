@@ -39,6 +39,17 @@
 #include "libuvc/libuvc.h"
 #include "libuvc/libuvc_internal.h"
 #include "errno.h"
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __ANDROID__
+#define PIKAPO_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "Pikapo", __VA_ARGS__)
+#else
+#define PIKAPO_LOGW(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+#endif
+
+#define LIBUVC_STREAM_STOP_WAIT_MS 2000
+#define LIBUVC_STREAM_STOP_POLL_US 10000
 
 #ifdef _MSC_VER
 
@@ -1673,6 +1684,21 @@ void uvc_stop_streaming(uvc_device_handle_t *devh) {
     }
 }
 
+static long _uvc_elapsed_ms(const struct timespec *start) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - start->tv_sec) * 1000L + (now.tv_nsec - start->tv_nsec) / 1000000L;
+}
+
+static int _uvc_pending_transfers(uvc_stream_handle_t *strmh) {
+    int i, pending = 0;
+    for (i = 0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
+        if (strmh->transfers[i] != NULL)
+            pending++;
+    }
+    return pending;
+}
+
 /** @brief Stop stream.
  * @ingroup streaming
  *
@@ -1682,43 +1708,38 @@ void uvc_stop_streaming(uvc_device_handle_t *devh) {
  */
 uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
     int i;
+    int pending;
+    long waited_ms = 0;
+    struct timespec start;
 
     if (!strmh->running)
         return UVC_ERROR_INVALID_PARAM;
 
+    clock_gettime(CLOCK_MONOTONIC, &start);
     strmh->running = 0;
 
     pthread_mutex_lock(&strmh->cb_mutex);
 
+    /* Attempt to cancel any running transfers, we can't free them just yet because they aren't
+     *   necessarily completed but they will be free'd in _uvc_stream_callback().
+     */
     for (i = 0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
-        if (strmh->transfers[i] != NULL) {
-            int res = libusb_cancel_transfer(strmh->transfers[i]);
-            if (res < 0 && res != LIBUSB_ERROR_NOT_FOUND) {
-                free(strmh->transfers[i]->buffer);
-                libusb_free_transfer(strmh->transfers[i]);
-                strmh->transfers[i] = NULL;
-            }
-        }
+        if (strmh->transfers[i] != NULL)
+            libusb_cancel_transfer(strmh->transfers[i]);
     }
-    // When result of LIBUSB_ERROR is LIBUSB_ERROR, libusb_free_transfer is needed
-//    /* Attempt to cancel any running transfers, we can't free them just yet because they aren't
-//      *   necessarily completed but they will be free'd in _uvc_stream_callback().
-//      */
-//    for(i=0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
-//        if(strmh->transfers[i] != NULL)
-//            libusb_cancel_transfer(strmh->transfers[i]);
-//    }
 
-    /* Wait for transfers to complete/cancel */
-    do {
-        for (i = 0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
-            if (strmh->transfers[i] != NULL)
-                break;
-        }
-        if (i == LIBUVC_NUM_TRANSFER_BUFS)
-            break;
-        pthread_cond_wait(&strmh->cb_cond, &strmh->cb_mutex);
-    } while (1);
+    /* Wait for transfers to complete/cancel.
+     * Polled on the monotonic clock instead of cb_cond: cb_cond runs on CLOCK_REALTIME
+     * (uvc_stream_get_frame relies on that), and a callback that never comes must not
+     * keep us here, because the caller holds the Java camera lock. */
+    while ((pending = _uvc_pending_transfers(strmh)) > 0
+           && (waited_ms = _uvc_elapsed_ms(&start)) < LIBUVC_STREAM_STOP_WAIT_MS) {
+        pthread_mutex_unlock(&strmh->cb_mutex);
+        usleep(LIBUVC_STREAM_STOP_POLL_US);
+        pthread_mutex_lock(&strmh->cb_mutex);
+    }
+    if (pending > 0)
+        PIKAPO_LOGW("采集卡关画面等传输收尾到上限：还剩 %d 个，等了 %ld 毫秒", pending, waited_ms);
     // Kick the user thread awake
     pthread_cond_broadcast(&strmh->cb_cond);
     pthread_mutex_unlock(&strmh->cb_mutex);
@@ -1731,7 +1752,7 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
         pthread_join(strmh->cb_thread, NULL);
     }
 
-    return UVC_SUCCESS;
+    return pending > 0 ? UVC_ERROR_TIMEOUT : UVC_SUCCESS;
 }
 
 /** @brief Close stream.
@@ -1742,8 +1763,14 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
  * @param strmh UVC stream handle
  */
 void uvc_stream_close(uvc_stream_handle_t *strmh) {
-    if (strmh->running)
-        uvc_stream_stop(strmh);
+    if (strmh->running && uvc_stream_stop(strmh) == UVC_ERROR_TIMEOUT) {
+        /* Late callbacks of the unfinished transfers still lock cb_mutex and write the
+         * buffers, so strmh, its buffers and the transfers are leaked on purpose. It is only
+         * unlinked so that uvc_close() won't close it again. The interface is not released:
+         * that is a blocking request to a device that has just stopped answering. */
+        DL_DELETE(strmh->devh->streams, strmh);
+        return;
+    }
 
     uvc_release_if(strmh->devh, strmh->stream_if->bInterfaceNumber);
 

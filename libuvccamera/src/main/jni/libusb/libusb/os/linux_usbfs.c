@@ -7,6 +7,10 @@
  * Copyright © 2012-2013 Hans de Goede <hdegoede@redhat.com>
  * Copyright © 2020 Chris Dickens <christopher.a.dickens@gmail.com>
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-19:
+ * reap_for_handle() no longer returns early for URBs reaped with -ENODEV or
+ * -ESHUTDOWN (as in libusb v1.0.25), so they reach their completion handler.
+ *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
  * License as published by the Free Software Foundation; either

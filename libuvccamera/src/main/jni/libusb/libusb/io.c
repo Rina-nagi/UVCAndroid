@@ -6,6 +6,10 @@
  * Copyright © 2019 Nathan Hjelm <hjelmn@cs.umm.edu>
  * Copyright © 2019 Google LLC. All rights reserved.
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-19:
+ * usbi_handle_disconnect() completes every in-flight transfer again (as in
+ * libusb v1.0.25) and, on Android, logs how many it completed.
+ *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
  * License as published by the Free Software Foundation; either

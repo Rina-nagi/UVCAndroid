@@ -521,7 +521,7 @@ typedef struct uvc_stream_ctrl {
     uint16_t wDelay;
     uint32_t dwMaxVideoFrameSize;
     uint32_t dwMaxPayloadTransferSize;
-    /** Device value before host transfer-size fixups; not sent on the wire. */
+    /** Device value before the Android bulk clamp to 16384; SET_CUR sends it back when the clamp applied. */
     uint32_t dwMaxPayloadTransferSizeOriginal;
     uint32_t dwClockFrequency;
     uint8_t bmFramingInfo;

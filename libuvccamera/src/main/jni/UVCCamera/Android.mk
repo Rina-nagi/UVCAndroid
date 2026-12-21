@@ -3,6 +3,9 @@
 # * library and sample to access to UVC web camera on non-rooted Android device
 # * 
 # * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
+# *
+# * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+# * builds UVCStreamStatistics.cpp (per-stream transfer statistics).
 # * 
 # * File name: Android.mk
 # * 
@@ -60,6 +63,7 @@ LOCAL_SRC_FILES := \
 		UVCCamera.cpp \
 		UVCControl.cpp \
 		UVCPreview.cpp \
+		UVCStreamStatistics.cpp \
 		UVCButtonCallback.cpp \
 		UVCStatusCallback.cpp \
 		Parameters.cpp \

@@ -1,3 +1,9 @@
+/*
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * Descriptor carries the pixel format ("NV12" / "YUY2" / "")
+ * and writes it to the Parcel.
+ */
+
 package com.serenegiant.usb;
 
 import android.os.Parcel;
@@ -87,6 +93,7 @@ public class Format implements Parcelable, Cloneable {
          * frame type: mjpeg, uncompressed etc.
          */
         public int type;
+        public String pixelFormat;
         public int width;
         public int height;
         public int fps;
@@ -96,9 +103,10 @@ public class Format implements Parcelable, Cloneable {
         /**
          * constructor
          */
-        public Descriptor(final int _index, final int _type, final int _width, final int _height, final int _fps, final int _frameInterval, final List<Interval> _intervals) {
+        public Descriptor(final int _index, final int _type, final int _width, final int _height, final int _fps, final int _frameInterval, final List<Interval> _intervals, final String _pixelFormat) {
             index = _index;
             type = _type;
+            pixelFormat = _pixelFormat;
             width = _width;
             height = _height;
             fps = _fps;
@@ -109,6 +117,7 @@ public class Format implements Parcelable, Cloneable {
         protected Descriptor(Parcel in) {
             index = in.readInt();
             type = in.readInt();
+            pixelFormat = in.readString();
             width = in.readInt();
             height = in.readInt();
             fps = in.readInt();
@@ -120,6 +129,7 @@ public class Format implements Parcelable, Cloneable {
         public void writeToParcel(Parcel dest, int flags) {
             dest.writeInt(index);
             dest.writeInt(type);
+            dest.writeString(pixelFormat);
             dest.writeInt(width);
             dest.writeInt(height);
             dest.writeInt(fps);
@@ -161,7 +171,7 @@ public class Format implements Parcelable, Cloneable {
             }
 
             if (descriptor == null) {
-                descriptor = new Descriptor(index, type, width, height, fps, frameInterval, new ArrayList<>());
+                descriptor = new Descriptor(index, type, width, height, fps, frameInterval, new ArrayList<>(), pixelFormat);
             }
 
             List<Interval> intervalList = new ArrayList<>();

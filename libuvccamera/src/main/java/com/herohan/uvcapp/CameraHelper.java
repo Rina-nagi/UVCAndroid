@@ -1,3 +1,8 @@
+/*
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * getStreamStatistics() passes the camera's per-stream transfer statistics through.
+ */
+
 package com.herohan.uvcapp;
 
 import static com.herohan.uvcapp.ImageCapture.ERROR_CAMERA_CLOSED;
@@ -20,6 +25,7 @@ import com.serenegiant.usb.IButtonCallback;
 import com.serenegiant.usb.IFrameCallback;
 import com.serenegiant.usb.Size;
 import com.serenegiant.usb.UVCControl;
+import com.serenegiant.usb.UVCStreamStatistics;
 import com.serenegiant.usb.UVCParam;
 import com.serenegiant.utils.UVCUtils;
 import com.serenegiant.uvccamera.BuildConfig;
@@ -319,6 +325,11 @@ public class CameraHelper implements ICameraHelper {
                 }
             }
         });
+    }
+
+    @Override
+    public UVCStreamStatistics getStreamStatistics() {
+        return mService == null || mUsbDevice == null ? null : mService.getStreamStatistics(mUsbDevice);
     }
 
     @Override

@@ -179,7 +179,7 @@ static uint8_t _uvc_frame_format_matches_guid(enum uvc_frame_format fmt, uint8_t
     return 0;
 }
 
-static enum uvc_frame_format uvc_frame_format_for_guid(uint8_t guid[16]) {
+enum uvc_frame_format uvc_frame_format_for_guid(uint8_t guid[16]) {
     struct format_table_entry *format;
     enum uvc_frame_format fmt;
 
@@ -245,8 +245,10 @@ static void uvc_fixup_video_ctrl(uvc_device_handle_t *devh,
             break;
     }
 
-    if (format == NULL || frame == NULL)
+    if (format == NULL || frame == NULL) {
+        ctrl->dwMaxPayloadTransferSizeOriginal = ctrl->dwMaxPayloadTransferSize;
         return;
+    }
 
     if (ctrl->dwMaxVideoFrameSize == 0) {
         LOGW("fix up block for cameras that fail to set dwMax");
@@ -305,6 +307,8 @@ static void uvc_fixup_video_ctrl(uvc_device_handle_t *devh,
 
         ctrl->dwMaxPayloadTransferSize = bandwidth;
     }
+
+    ctrl->dwMaxPayloadTransferSizeOriginal = ctrl->dwMaxPayloadTransferSize;
 
 #if defined(__ANDROID__) && !defined(LIBUVC_DISABLE_ANDROID_BULK_PAYLOAD_CLAMP)
     /*
@@ -367,7 +371,10 @@ uvc_error_t uvc_query_stream_ctrl(
         SHORT_TO_SW(ctrl->wCompWindowSize, buf + 14);
         SHORT_TO_SW(ctrl->wDelay, buf + 16);
         INT_TO_DW(ctrl->dwMaxVideoFrameSize, buf + 18);
-        INT_TO_DW(ctrl->dwMaxPayloadTransferSize, buf + 22);
+        uint32_t payload_size = ctrl->dwMaxPayloadTransferSizeOriginal > 16384u &&
+                                ctrl->dwMaxPayloadTransferSize == 16384u
+                                ? ctrl->dwMaxPayloadTransferSizeOriginal : ctrl->dwMaxPayloadTransferSize;
+        INT_TO_DW(payload_size, buf + 22);
 
         if (len > 26) {    // len == 34
             // XXX add to support UVC 1.1
@@ -915,6 +922,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
 
         if (header_len > payload_len) {
             UVC_DEBUG("bogus packet: actual_len=%zd, header_len=%zd\n", payload_len, header_len);
+            uvc_stats_bad(strmh->statistics, UVC_ERROR_INVALID_PARAM);
             return;
         }
 
@@ -934,6 +942,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
 
         if (header_info & UVC_STREAM_ERR) {
             UVC_DEBUG("bad packet: error bit set");
+            uvc_stats_bad(strmh->statistics, UVC_ERROR_IO);
             return;
         }
 
@@ -980,6 +989,7 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
     }
 
     if (data_len > 0) {
+        uvc_stats_add(strmh->statistics, UVC_STAT_BYTES, data_len);
 //        if (LIKELY(strmh->got_bytes + data_len < strmh->cur_ctrl.dwMaxVideoFrameSize)) {
 //            memcpy(strmh->outbuf + strmh->got_bytes, payload + header_len, data_len);
 //            strmh->got_bytes += data_len;
@@ -999,6 +1009,26 @@ void _uvc_process_payload(uvc_stream_handle_t *strmh, uint8_t *payload, size_t p
     }
 }
 
+static void _uvc_process_bulk(uvc_stream_handle_t *strmh, struct libusb_transfer *transfer) {
+    if (!strmh->bulk_payload) {
+        _uvc_process_payload(strmh, transfer->buffer, transfer->actual_length);
+        return;
+    }
+
+    if (!strmh->bulk_payload_failed && transfer->actual_length > 0)
+        memcpy(strmh->bulk_payload + strmh->bulk_payload_bytes,
+               transfer->buffer, transfer->actual_length);
+    strmh->bulk_payload_bytes += transfer->actual_length;
+
+    if (transfer->actual_length < transfer->length ||
+        strmh->bulk_payload_bytes >= strmh->cur_ctrl.dwMaxPayloadTransferSizeOriginal) {
+        if (!strmh->bulk_payload_failed)
+            _uvc_process_payload(strmh, strmh->bulk_payload, strmh->bulk_payload_bytes);
+        strmh->bulk_payload_bytes = 0;
+        strmh->bulk_payload_failed = 0;
+    }
+}
+
 /** @internal
  * @brief Stream transfer callback
  *
@@ -1012,11 +1042,16 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
 
     int resubmit = 1;
 
+    if (transfer->status != LIBUSB_TRANSFER_COMPLETED && transfer->status != LIBUSB_TRANSFER_CANCELLED) {
+        uvc_stats_set(strmh->statistics, UVC_STAT_LAST_ERROR, transfer->status);
+        uvc_stats_add(strmh->statistics, UVC_STAT_ERRORS, 1);
+        if (strmh->bulk_payload)
+            strmh->bulk_payload_failed = 1;
+    }
     switch (transfer->status) {
         case LIBUSB_TRANSFER_COMPLETED:
             if (transfer->num_iso_packets == 0) {
-                /* This is a bulk mode transfer, so it just has one payload transfer */
-                _uvc_process_payload(strmh, transfer->buffer, transfer->actual_length);
+                _uvc_process_bulk(strmh, transfer);
             } else {
                 /* This is an isochronous mode transfer, so each packet has a payload transfer */
                 int packet_id;
@@ -1029,6 +1064,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
 
                     if (pkt->status != 0) {
                         UVC_DEBUG("bad packet (isochronous transfer); status: %d", pkt->status);
+                        uvc_stats_bad(strmh->statistics, pkt->status);
                         continue;
                     }
 
@@ -1078,6 +1114,8 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
         if (strmh->running) {
             int libusbRet = libusb_submit_transfer(transfer);
             if (libusbRet < 0) {
+                uvc_stats_set(strmh->statistics, UVC_STAT_LAST_ERROR, libusbRet);
+                uvc_stats_add(strmh->statistics, UVC_STAT_ERRORS, 1);
                 int i;
                 pthread_mutex_lock(&strmh->cb_mutex);
 
@@ -1200,6 +1238,19 @@ static uvc_streaming_interface_t *_uvc_get_stream_if(uvc_device_handle_t *devh, 
     return NULL;
 }
 
+/* UVC doesn't specify how to tell a bulk camera that streaming stopped. Windows and Linux
+ * uvcvideo send CLEAR_FEATURE(HALT) to its bulk endpoint, and some cameras rely on it. */
+static void _uvc_clear_bulk_halt(uvc_stream_handle_t *strmh, const char *when) {
+    int interface_id = strmh->stream_if->bInterfaceNumber;
+    int ret;
+
+    if (strmh->devh->info->config->interface[interface_id].num_altsetting > 1)
+        return;
+    ret = libusb_clear_halt(strmh->devh->usb_devh, strmh->stream_if->bEndpointAddress);
+    if (ret != LIBUSB_SUCCESS)
+        PIKAPO_LOGW("采集卡%s发 CLEAR_FEATURE(HALT) 没成：%d", when, ret);
+}
+
 /** Open a new video stream.
  * @ingroup streaming
  *
@@ -1240,6 +1291,9 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
     if (ret != UVC_SUCCESS)
         goto fail;
 
+    /* A stream killed with the app, or left by the whole-app restart, was never stopped. */
+    _uvc_clear_bulk_halt(strmh, "开流前");
+
     ret = uvc_stream_ctrl(strmh, ctrl);
     if (ret != UVC_SUCCESS)
         goto fail;
@@ -1256,6 +1310,8 @@ uvc_error_t uvc_stream_open_ctrl(uvc_device_handle_t *devh, uvc_stream_handle_t 
     pthread_mutex_init(&strmh->cb_mutex, NULL);
     pthread_cond_init(&strmh->cb_cond, NULL);
 
+    strmh->statistics = devh->statistics;
+    uvc_stats_retain(strmh->statistics);
     DL_APPEND(devh->streams, strmh);
 
     *strmhp = strmh;
@@ -1332,6 +1388,8 @@ uvc_error_t uvc_stream_start(
     /* A VS interface uses isochronous transfers iff it has multiple altsettings.
      * (UVC 1.5: 2.4.3. VideoStreaming Interface) */
     isochronous = interface->num_altsetting > 1;
+    uvc_stats_set(strmh->statistics, UVC_STAT_REQUESTED, ctrl->dwMaxPayloadTransferSizeOriginal);
+    uvc_stats_set(strmh->statistics, UVC_STAT_MODE, isochronous ? 1 : 2);
 
     if (isochronous) {
         /* For isochronous streaming, we choose an appropriate altsetting for the endpoint
@@ -1399,6 +1457,8 @@ uvc_error_t uvc_stream_start(
             goto fail;
         }
 
+        uvc_stats_set(strmh->statistics, UVC_STAT_PROVIDED, endpoint_bytes_per_packet);
+        uvc_stats_set(strmh->statistics, UVC_STAT_ALT, altsetting->bAlternateSetting);
         /* Select the altsetting */
         ret = libusb_set_interface_alt_setting(strmh->devh->usb_devh,
                                                altsetting->bInterfaceNumber,
@@ -1423,6 +1483,26 @@ uvc_error_t uvc_stream_start(
             libusb_set_iso_packet_lengths(transfer, endpoint_bytes_per_packet);
         }
     } else {
+        free(strmh->bulk_payload);
+        strmh->bulk_payload = NULL;
+        strmh->bulk_payload_bytes = 0;
+        strmh->bulk_payload_failed = 0;
+        if (ctrl->dwMaxPayloadTransferSizeOriginal > 16384u &&
+            ctrl->dwMaxPayloadTransferSize == 16384u) {
+            /* One read may cross the advertised payload limit before completion. */
+            uint64_t capacity = (uint64_t) ctrl->dwMaxPayloadTransferSizeOriginal +
+                                ctrl->dwMaxPayloadTransferSize;
+            if (capacity > SIZE_MAX || !(strmh->bulk_payload = malloc((size_t) capacity))) {
+                ret = UVC_ERROR_NO_MEM;
+                goto fail;
+            }
+        }
+        const struct libusb_interface_descriptor *alt = interface->altsetting;
+        uvc_stats_set(strmh->statistics, UVC_STAT_ALT, alt->bAlternateSetting);
+        for (int ep = 0; ep < alt->bNumEndpoints; ep++) {
+            if (alt->endpoint[ep].bEndpointAddress == format_desc->parent->bEndpointAddress)
+                uvc_stats_set(strmh->statistics, UVC_STAT_PROVIDED, alt->endpoint[ep].wMaxPacketSize & 0x07ff);
+        }
         for (transfer_id = 0; transfer_id < LIBUVC_NUM_TRANSFER_BUFS;
              ++transfer_id) {
             transfer = libusb_alloc_transfer(0);
@@ -1453,6 +1533,8 @@ uvc_error_t uvc_stream_start(
         ret = libusb_submit_transfer(strmh->transfers[transfer_id]);
         if (ret != UVC_SUCCESS) {
             UVC_DEBUG("libusb_submit_transfer failed: %d", ret);
+            uvc_stats_set(strmh->statistics, UVC_STAT_LAST_ERROR, ret);
+            uvc_stats_add(strmh->statistics, UVC_STAT_ERRORS, 1);
             break;
         }
     }
@@ -1520,6 +1602,7 @@ void *_uvc_user_caller(void *arg) {
 
         pthread_mutex_unlock(&strmh->cb_mutex);
 
+        uvc_stats_add(strmh->statistics, UVC_STAT_FRAMES, 1);
         strmh->user_cb(&strmh->frame, strmh->user_ptr);
     } while (1);
 
@@ -1744,7 +1827,9 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
     pthread_cond_broadcast(&strmh->cb_cond);
     pthread_mutex_unlock(&strmh->cb_mutex);
 
-    /** @todo stop the actual stream, camera side? */
+    /* Not sent when the camera stopped answering: the request would block on it. */
+    if (pending == 0)
+        _uvc_clear_bulk_halt(strmh, "停流时");
 
     if (strmh->user_cb) {
         /* wait for the thread to stop (triggered by
@@ -1779,6 +1864,7 @@ void uvc_stream_close(uvc_stream_handle_t *strmh) {
 
     free(strmh->outbuf);
     free(strmh->holdbuf);
+    free(strmh->bulk_payload);
 
     free(strmh->meta_outbuf);
     free(strmh->meta_holdbuf);
@@ -1787,5 +1873,6 @@ void uvc_stream_close(uvc_stream_handle_t *strmh) {
     pthread_mutex_destroy(&strmh->cb_mutex);
 
     DL_DELETE(strmh->devh->streams, strmh);
+    uvc_stats_release(strmh->statistics);
     free(strmh);
 }

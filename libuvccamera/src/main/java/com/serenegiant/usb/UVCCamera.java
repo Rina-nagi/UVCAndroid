@@ -4,6 +4,12 @@
  *
  * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * getStreamStatistics(); setPreviewSize() is synchronized, starts
+ * fresh statistics and passes UVCParam's NV12 full-range flag;
+ * Size / Format carry the pixel format; close() releases UVCControl
+ * before stopping the preview.
+ *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
  *   You may obtain a copy of the License at
@@ -105,6 +111,9 @@ public class UVCCamera {
 
     private UsbControlBlock mCtrlBlock;
     private UVCControl mControl = null;
+    private final UVCStreamStatistics mStreamStatistics = new UVCStreamStatistics();
+
+    public UVCStreamStatistics getStreamStatistics() { return mStreamStatistics; }
 
     // these fields from here are accessed from native code and do not change name and remove
     protected long mNativePtr;
@@ -156,11 +165,11 @@ public class UVCCamera {
                         DEFAULT_PREVIEW_WIDTH,
                         DEFAULT_PREVIEW_HEIGHT,
                         DEFAULT_PREVIEW_FPS,
-                        new ArrayList<>(DEFAULT_PREVIEW_FPS));
+                        new ArrayList<>(DEFAULT_PREVIEW_FPS), "");
             }
         }
 
-        int r = nativeSetPreviewSize(mNativePtr, size.width, size.height, size.type, size.fps);
+        int r = nativeSetPreviewSize(mNativePtr, size.width, size.height, size.type, size.fps, mParam.getNv12FullRange());
         if (DEBUG) Log.d(TAG, "setPreviewSize:" + r + ":" + size);
 
         mCurrentSize = size;
@@ -215,6 +224,10 @@ public class UVCCamera {
      */
     public synchronized void close(boolean isSilent) {
         if (DEBUG) Log.v(TAG, "close");
+        if (mControl != null) {
+            mControl.release();
+            mControl = null;
+        }
         stopPreview();
         if (mNativePtr != 0) {
             nativeRelease(mNativePtr);
@@ -230,10 +243,6 @@ public class UVCCamera {
         mSupportedSizeList = null;
         mCurrentSize = null;
 
-        if (mControl != null) {
-            mControl.release();
-            mControl = null;
-        }
     }
 
     public UsbDevice getDevice() {
@@ -375,7 +384,7 @@ public class UVCCamera {
             }
 
             try {
-                descriptorList.add(new Format.Descriptor(index, formatType, width, height, defaultFps, defaultFrameInterval, intervals));
+                descriptorList.add(new Format.Descriptor(index, formatType, width, height, defaultFps, defaultFrameInterval, intervals, format.getString("pixelFormat")));
             } catch (final Exception e) {
                 e.printStackTrace();
             }
@@ -391,7 +400,7 @@ public class UVCCamera {
                 for (Format.Interval interval : descriptor.intervals) {
                     fpsList.add(interval.fps);
                 }
-                sizeList.add(new Size(descriptor.type, descriptor.width, descriptor.height, descriptor.fps, fpsList));
+                sizeList.add(new Size(descriptor.type, descriptor.width, descriptor.height, descriptor.fps, fpsList, descriptor.pixelFormat));
             }
         }
         return sizeList;
@@ -454,7 +463,7 @@ public class UVCCamera {
      * @param fps
      */
     public void setPreviewSize(final int width, final int height, final int frameType, final int fps) {
-        setPreviewSize(new Size(frameType, width, height, fps, new ArrayList<>(fps)));
+        setPreviewSize(new Size(frameType, width, height, fps, new ArrayList<>(fps), ""));
     }
 
     /**
@@ -462,7 +471,7 @@ public class UVCCamera {
      *
      * @param size
      */
-    public void setPreviewSize(Size size) {
+    public synchronized void setPreviewSize(Size size) {
         if ((size.width == 0) || (size.height == 0)) {
             throw new IllegalArgumentException("invalid preview size");
         }
@@ -472,14 +481,16 @@ public class UVCCamera {
                 throw new IllegalArgumentException("invalid preview size");
             }
 
+            nativeBeginStatistics(mNativePtr);
             //set preview size
-            int result = nativeSetPreviewSize(mNativePtr, size.width, size.height, size.type, size.fps);
+            int result = nativeSetPreviewSize(mNativePtr, size.width, size.height, size.type, size.fps, mParam.getNv12FullRange());
             if (result != 0) {
                 // Because _uvc_stream_params_negotiated method use dwMaxPayloadTransferSize to confirm result of format negotiation.
                 // If frameType is changed, result of nativeSetPreviewSize will be UVC_ERROR_INVALID_MODE, we need try again
-                result = nativeSetPreviewSize(mNativePtr, size.width, size.height, size.type, size.fps);
+                result = nativeSetPreviewSize(mNativePtr, size.width, size.height, size.type, size.fps, mParam.getNv12FullRange());
             }
 
+            mStreamStatistics.replace(nativeRetainStatistics(mNativePtr));
             if (result != 0) {
                 throw new IllegalArgumentException("Failed to set preview size");
             }
@@ -537,6 +548,7 @@ public class UVCCamera {
     public synchronized void startPreview() {
         if (mCtrlBlock != null) {
             nativeStartPreview(mNativePtr);
+            mStreamStatistics.replace(nativeRetainStatistics(mNativePtr));
         }
     }
 
@@ -601,6 +613,10 @@ public class UVCCamera {
         return mControl != null;
     }
 
+    private native void nativeBeginStatistics(long id_camera);
+
+    private native long nativeRetainStatistics(long id_camera);
+
     private native long nativeCreate();
 
     private native void nativeDestroy(final long id_camera);
@@ -615,7 +631,7 @@ public class UVCCamera {
 
     private native int nativeSetButtonCallback(final long id_camera, final IButtonCallback callback);
 
-    private native int nativeSetPreviewSize(final long id_camera, final int width, final int height, final int frameType, final int fps);
+    private native int nativeSetPreviewSize(final long id_camera, final int width, final int height, final int frameType, final int fps, final boolean fullRange);
 
     private native String nativeGetSupportedFormats(final long id_camera);
 

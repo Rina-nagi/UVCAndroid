@@ -4,6 +4,10 @@
  *
  * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * beginStatistics() / retainStatistics() expose per-stream transfer
+ * statistics; setPreviewSize() takes an NV12 full-range flag.
+ *
  * File name: UVCCamera.cpp
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -174,11 +178,19 @@ char *UVCCamera::getSupportedFormats() {
     RETURN(NULL, char *);
 }
 
-int UVCCamera::setPreviewSize(int width, int height, jint frameType, jint fps) {
+void UVCCamera::beginStatistics() {
+    if (mPreview) mPreview->beginStatistics();
+}
+
+uvc_stream_statistics_t *UVCCamera::retainStatistics() {
+    return mPreview ? mPreview->retainStatistics() : NULL;
+}
+
+int UVCCamera::setPreviewSize(int width, int height, jint frameType, jint fps, bool fullRange) {
     ENTER();
     int result = EXIT_FAILURE;
     if (mPreview) {
-        result = mPreview->setPreviewSize(width, height, frameType, fps);
+        result = mPreview->setPreviewSize(width, height, frameType, fps, fullRange);
     }
     RETURN(result, int);
 }

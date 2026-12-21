@@ -14,6 +14,7 @@
 #include <libusb.h>
 #include "utilbase.h"
 #include "utlist.h"
+#include "stream_statistics.h"
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
@@ -300,6 +301,7 @@ struct uvc_stream_handle {
     struct uvc_device_handle *devh;
     struct uvc_stream_handle *prev, *next;
     struct uvc_streaming_interface *stream_if;
+    uvc_stream_statistics_t *statistics;
 
     /** if true, stream is running (streaming video to host) */
     uint8_t running;
@@ -314,6 +316,9 @@ struct uvc_stream_handle {
     uint32_t last_scr, hold_last_scr;
     size_t got_bytes, hold_bytes;
     uint8_t *outbuf, *holdbuf;
+    uint8_t *bulk_payload;
+    size_t bulk_payload_bytes;
+    uint8_t bulk_payload_failed;
     pthread_mutex_t cb_mutex;
     pthread_cond_t cb_cond;
     pthread_t cb_thread;
@@ -351,6 +356,7 @@ struct uvc_device_handle {
     void *button_user_ptr;
 
     uvc_stream_handle_t *streams;
+    uvc_stream_statistics_t *statistics;
     /** Whether the camera is an iSight that sends one header per frame */
     uint8_t is_isight;
     uint32_t claimed;

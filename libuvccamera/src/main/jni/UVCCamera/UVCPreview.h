@@ -4,6 +4,9 @@
  *
  * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * declares the per-stream statistics and the NV12 range flag.
+ *
  * File name: UVCPreview.h
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -30,6 +33,7 @@
 #include <android/native_window.h>
 #include "objectarray.h"
 #include "ConvertHelper.h"
+#include "libuvc/stream_statistics.h"
 
 #pragma interface
 
@@ -59,12 +63,14 @@ typedef struct {
 class UVCPreview {
 private:
     uvc_device_handle_t *mDeviceHandle;
+    uvc_stream_statistics_t *mStatistics;
     ANativeWindow *mPreviewWindow;
     volatile bool mIsRunning;
 
     // request format
     int requestWidth, requestHeight, requestFormatType;
     int requestFps;
+    bool nv12FullRange;
 
     // actual format
     int frameWidth, frameHeight;
@@ -146,7 +152,11 @@ public:
 
     inline const bool isRunning() const;
 
-    int setPreviewSize(int width, int height, int frameType, int fps);
+    void beginStatistics();
+
+    uvc_stream_statistics_t *retainStatistics();
+
+    int setPreviewSize(int width, int height, int frameType, int fps, bool fullRange);
 
     int setPreviewDisplay(ANativeWindow *preview_window);
 

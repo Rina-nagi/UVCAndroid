@@ -1,3 +1,9 @@
+/*
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * checkAvailable() throws once the control is closed;
+ * release() is synchronized.
+ */
+
 package com.serenegiant.usb;
 
 import android.util.Log;
@@ -1779,6 +1785,10 @@ public class UVCControl {
     }
 
     //================================================================================
+    public synchronized void checkAvailable() {
+        if (mNativePtr == 0) throw new IllegalStateException("Camera control is closed");
+    }
+
     public synchronized void updateCameraParams() {
         if (mNativePtr != 0) {
             if ((mCameraTerminalControls == 0) || (mProcessingUnitControls == 0)) {
@@ -1853,7 +1863,7 @@ public class UVCControl {
         }
     }
 
-    public void release(){
+    public synchronized void release(){
         mNativePtr = 0;
         mCameraTerminalControls = mProcessingUnitControls = 0;
     }

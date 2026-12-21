@@ -4,6 +4,10 @@
  *
  * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * getSupportedFormats() also reports each format's pixel format
+ * ("NV12" / "YUY2" / "") as "pixelFormat".
+ *
  * File name: Parameters.cpp
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -70,6 +74,14 @@ static const char *_uvc_name_for_format_subtype(uint8_t subtype) {
 	default:
 		return "Unknown";
 	}
+}
+
+static const char *pixelFormat(uvc_format_desc_t *format) {
+    switch (uvc_frame_format_for_guid(format->guidFormat)) {
+    case UVC_FRAME_FORMAT_NV12: return "NV12";
+    case UVC_FRAME_FORMAT_YUYV: return "YUY2";
+    default: return "";
+    }
 }
 
 #define	INDEX						"index"
@@ -371,6 +383,7 @@ char *UVCDiags::getSupportedFormats(const uvc_device_handle_t *deviceHandle) {
 							write(writer, FORMAT_INDEX, fmt_desc->bFormatIndex);
 							write(writer, FORMAT_DESC_SUBTYPE, fmt_desc->bDescriptorSubtype);
 							write(writer, FORMAT_DEFAULT_FRAME_INDEX, fmt_desc->bDefaultFrameIndex);
+							write(writer, "pixelFormat", pixelFormat(fmt_desc));
 							writer.String(FORMAT_FRAME_DESCRIPTORS);
 							writer.StartArray();
 							DL_FOREACH(fmt_desc->frame_descs, frame_desc)

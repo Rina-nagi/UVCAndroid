@@ -4,6 +4,10 @@
  *
  * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * declares beginStatistics() / retainStatistics() and the NV12
+ * full-range flag of setPreviewSize().
+ *
  * File name: UVCCamera.h
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -62,7 +66,11 @@ public:
 
     char *getSupportedFormats();
 
-    int setPreviewSize(int width, int height, int frameType, int fps);
+    void beginStatistics();
+
+    uvc_stream_statistics_t *retainStatistics();
+
+    int setPreviewSize(int width, int height, int frameType, int fps, bool fullRange);
 
     int setPreviewDisplay(ANativeWindow *preview_window);
 

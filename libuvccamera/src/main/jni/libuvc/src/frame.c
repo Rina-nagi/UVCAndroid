@@ -598,6 +598,54 @@ uvc_error_t uvc_yuyv2rgbx(uvc_frame_t *in, uvc_frame_t *out) {
     return UVC_SUCCESS;
 }
 
+uvc_error_t uvc_nv122rgbx(uvc_frame_t *in, uvc_frame_t *out, uint8_t full_range) {
+    if (!in || !out || !in->data || in->frame_format != UVC_FRAME_FORMAT_NV12 ||
+        !in->width || !in->height || (in->width & 1) || (in->height & 1))
+        return UVC_ERROR_INVALID_PARAM;
+    const uint64_t pixels64 = (uint64_t) in->width * in->height;
+    if (pixels64 > SIZE_MAX / 4)
+        return UVC_ERROR_INVALID_PARAM;
+    const size_t pixels = (size_t) pixels64;
+    if (in->data_bytes < pixels + pixels / 2)
+        return UVC_ERROR_INVALID_PARAM;
+    if (uvc_ensure_frame_size(out, pixels * 4) != UVC_SUCCESS)
+        return UVC_ERROR_NO_MEM;
+
+    out->width = in->width;
+    out->height = in->height;
+    out->frame_format = UVC_FRAME_FORMAT_RGBX;
+    out->data_bytes = pixels * 4;
+    out->step = (size_t) in->width * 4;
+    out->sequence = in->sequence;
+    out->capture_time = in->capture_time;
+    out->capture_time_finished = in->capture_time_finished;
+    out->source = in->source;
+
+    const uint8_t *y_plane = in->data;
+    const uint8_t *uv_plane = y_plane + pixels;
+    uint8_t *rgbx = out->data;
+    const int y_scale = full_range ? 256 : 298;
+    const int y_offset = full_range ? 0 : 16;
+    const int r_v = full_range ? 359 : 409;
+    const int g_u = full_range ? 88 : 100;
+    const int g_v = full_range ? 183 : 208;
+    const int b_u = full_range ? 454 : 516;
+    for (uint32_t row = 0; row < in->height; row++) {
+        for (uint32_t col = 0; col < in->width; col++) {
+            const size_t index = (size_t) row * in->width + col;
+            const size_t uv_index = (size_t) (row / 2) * in->width + (col & ~1u);
+            const int u = uv_plane[uv_index] - 128;
+            const int v = uv_plane[uv_index + 1] - 128;
+            const int y = y_scale * (y_plane[index] - y_offset);
+            rgbx[index * 4] = sat((y + r_v * v + 128) >> 8);
+            rgbx[index * 4 + 1] = sat((y - g_u * u - g_v * v + 128) >> 8);
+            rgbx[index * 4 + 2] = sat((y + b_u * u + 128) >> 8);
+            rgbx[index * 4 + 3] = 255;
+        }
+    }
+    return UVC_SUCCESS;
+}
+
 #define IYUYV2BGR_2(pyuv, pbgr, ax, bx) { \
         const int d1 = (pyuv)[1]; \
         const int d3 = (pyuv)[3]; \

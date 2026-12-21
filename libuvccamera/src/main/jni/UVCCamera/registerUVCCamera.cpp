@@ -4,6 +4,10 @@
  *
  * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * registers nativeBeginStatistics / nativeRetainStatistics;
+ * nativeSetPreviewSize takes the NV12 full-range flag.
+ *
  * File name: serenegiant_usb_UVCCamera.cpp
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -224,14 +228,24 @@ static jobject nativeGetSupportedFormats(JNIEnv *env, jobject thiz,
 // set preview size
 static jint nativeSetPreviewSize(JNIEnv *env, jobject thiz,
                                  ID_TYPE id_camera, jint width, jint height,
-                                 jint frameType, jint fps) {
+                                 jint frameType, jint fps, jboolean fullRange) {
 
     ENTER();
     UVCCamera *camera = reinterpret_cast<UVCCamera *>(id_camera);
     if (LIKELY(camera)) {
-        return camera->setPreviewSize(width, height, frameType, fps);
+        return camera->setPreviewSize(width, height, frameType, fps, fullRange);
     }
     RETURN(JNI_ERR, jint);
+}
+
+static void nativeBeginStatistics(JNIEnv *env, jobject thiz, ID_TYPE id_camera) {
+    auto *camera = reinterpret_cast<UVCCamera *>(id_camera);
+    if (camera) camera->beginStatistics();
+}
+
+static jlong nativeRetainStatistics(JNIEnv *env, jobject thiz, ID_TYPE id_camera) {
+    auto *camera = reinterpret_cast<UVCCamera *>(id_camera);
+    return reinterpret_cast<jlong>(camera ? camera->retainStatistics() : NULL);
 }
 
 static jint nativeStartPreview(JNIEnv *env, jobject thiz,
@@ -329,7 +343,9 @@ static JNINativeMethod methods[] = {
         {"nativeSetButtonCallback",   "(JLcom/serenegiant/usb/IButtonCallback;)I", (void *) nativeSetButtonCallback},
 
         {"nativeGetSupportedFormats", "(J)Ljava/lang/String;",                     (void *) nativeGetSupportedFormats},
-        {"nativeSetPreviewSize",      "(JIIII)I",                                  (void *) nativeSetPreviewSize},
+        {"nativeSetPreviewSize",      "(JIIIIZ)I",                                  (void *) nativeSetPreviewSize},
+        {"nativeBeginStatistics",     "(J)V",                                      (void *) nativeBeginStatistics},
+        {"nativeRetainStatistics",    "(J)J",                                      (void *) nativeRetainStatistics},
         {"nativeStartPreview",        "(J)I",                                      (void *) nativeStartPreview},
         {"nativeStopPreview",         "(J)I",                                      (void *) nativeStopPreview},
         {"nativeSetPreviewDisplay",   "(JLandroid/view/Surface;)I",                (void *) nativeSetPreviewDisplay},

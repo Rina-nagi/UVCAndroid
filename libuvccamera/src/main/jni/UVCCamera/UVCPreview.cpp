@@ -4,6 +4,11 @@
  *
  * Copyright (c) 2014-2017 saki t_saki@serenegiant.com
  *
+ * Changed by Pikapo for Android (https://github.com/Rina-nagi/pikapo), 2026-12-20:
+ * keeps per-stream transfer statistics (negotiation, start, USB speed,
+ * decode and convert failures), converts NV12 frames to RGBX (limited or
+ * full range) and takes the NV12 range flag in setPreviewSize().
+ *
  * File name: UVCPreview.cpp
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -48,6 +53,7 @@ UVCPreview::UVCPreview(uvc_device_handle_t *devh)
           requestHeight(DEFAULT_PREVIEW_HEIGHT),
           requestFormatType(DEFAULT_PREVIEW_FORMAT_TYPE),
           requestFps(DEFAULT_PREVIEW_FPS),
+          nv12FullRange(false),
           frameWidth(DEFAULT_PREVIEW_WIDTH),
           frameHeight(DEFAULT_PREVIEW_HEIGHT),
           frameBytes(DEFAULT_PREVIEW_WIDTH * DEFAULT_PREVIEW_HEIGHT * 2),    // YUYV
@@ -64,6 +70,7 @@ UVCPreview::UVCPreview(uvc_device_handle_t *devh)
           capture_thread(0) {
 
     ENTER();
+    mStatistics = uvc_stats_create();
     pthread_cond_init(&preview_sync, NULL);
     pthread_mutex_init(&preview_mutex, NULL);
 //
@@ -93,6 +100,8 @@ UVCPreview::~UVCPreview() {
     pthread_mutex_destroy(&capture_mutex);
     pthread_cond_destroy(&capture_sync);
     pthread_mutex_destroy(&pool_mutex);
+    mDeviceHandle->statistics = NULL;
+    uvc_stats_release(mStatistics);
     EXIT();
 }
 
@@ -186,7 +195,18 @@ static uvc_frame_format getFrameFormatByType(int frameType) {
     return frame_format;
 }
 
-int UVCPreview::setPreviewSize(int width, int height, int frameType, int fps) {
+void UVCPreview::beginStatistics() {
+    if (isRunning()) return;
+    uvc_stats_release(mStatistics);
+    mStatistics = uvc_stats_create();
+}
+
+uvc_stream_statistics_t *UVCPreview::retainStatistics() {
+    uvc_stats_retain(mStatistics);
+    return mStatistics;
+}
+
+int UVCPreview::setPreviewSize(int width, int height, int frameType, int fps, bool fullRange) {
     ENTER();
 
     int result = 0;
@@ -197,12 +217,14 @@ int UVCPreview::setPreviewSize(int width, int height, int frameType, int fps) {
     requestHeight = height;
     requestFps = fps;
     requestFormatType = frameType;
+    nv12FullRange = fullRange;
 
     uvc_stream_ctrl_t ctrl;
     result = uvc_get_stream_ctrl_format_size(
             mDeviceHandle, &ctrl,
             frame_format,
             width, height, fps);
+    uvc_stats_set(mStatistics, UVC_STAT_NEGOTIATION, result == 0 ? 1 : result);
 
 #if LOCAL_DEBUG
     uvc_print_stream_ctrl(&ctrl, stderr);
@@ -365,6 +387,11 @@ int UVCPreview::startPreview() {
 
     int result = EXIT_FAILURE;
     if (!isRunning()) {
+        const int64_t negotiation = uvc_stats_get(mStatistics, UVC_STAT_NEGOTIATION);
+        beginStatistics();
+        uvc_stats_set(mStatistics, UVC_STAT_NEGOTIATION, negotiation);
+        uvc_stats_set(mStatistics, UVC_STAT_SPEED, libusb_get_device_speed(mDeviceHandle->dev->usb_dev));
+        mDeviceHandle->statistics = mStatistics;
         mIsRunning = true;
         pthread_mutex_lock(&preview_mutex);
         {
@@ -520,6 +547,8 @@ int UVCPreview::prepare_preview(uvc_stream_ctrl_t *ctrl) {
                                              requestWidth, requestHeight,
                                              requestFps
     );
+    if (result != 0 || uvc_stats_get(mStatistics, UVC_STAT_NEGOTIATION) >= 0)
+        uvc_stats_set(mStatistics, UVC_STAT_NEGOTIATION, result == 0 ? 1 : result);
     if (LIKELY(!result)) {
 #if LOCAL_DEBUG
         uvc_print_stream_ctrl(ctrl, stderr);
@@ -531,7 +560,7 @@ int UVCPreview::prepare_preview(uvc_stream_ctrl_t *ctrl) {
             frameHeight = frame_desc->wHeight;
             frameFormatType = frame_desc->bDescriptorSubtype;
             LOGI("frameSize=(%d,%d)@%s", frameWidth, frameHeight,
-                 (requestFormatType == UVC_VS_FRAME_MJPEG ? "MJPEG" : "YUYV"));
+                 (requestFormatType == UVC_VS_FRAME_MJPEG ? "MJPEG" : "uncompressed"));
             pthread_mutex_lock(&preview_mutex);
             if (LIKELY(mPreviewWindow)) {
                 ANativeWindow_setBuffersGeometry(mPreviewWindow,
@@ -561,6 +590,7 @@ void UVCPreview::do_preview(uvc_stream_ctrl_t *ctrl) {
     uvc_frame_t *frame_mjpeg = NULL;
     int result = uvc_start_streaming(
             mDeviceHandle, ctrl, uvc_preview_frame_callback, (void *) this, 0);
+    uvc_stats_set(mStatistics, UVC_STAT_START, result == 0 ? 1 : result);
 
     if (LIKELY(!result)) {
         clearPreviewFrame();
@@ -588,19 +618,21 @@ void UVCPreview::do_preview(uvc_stream_ctrl_t *ctrl) {
                             recycle_frame(frame);
                         }
                     } else {
+                        uvc_stats_add(mStatistics, UVC_STAT_DECODE, 1);
                         recycle_frame(frame);
                     }
                     recycle_frame(frame_mjpeg);
                 }
             }
         } else {
-            // yuvyv mode
             for (; LIKELY(isRunning());) {
                 frame_yuv = waitPreviewFrame();
                 if (LIKELY(frame_yuv)) {
                     frame = get_frame(frame_yuv->width * frame_yuv->height * PREVIEW_PIXEL_BYTES);
 //                    c_start = clock();
-                    result = uvc_yuyv2rgbx(frame_yuv, frame);   // YUYV => RGBX
+                    result = frame_yuv->frame_format == UVC_FRAME_FORMAT_NV12
+                             ? uvc_nv122rgbx(frame_yuv, frame, nv12FullRange)
+                             : uvc_yuyv2rgbx(frame_yuv, frame);
 //                    c_end = clock();
 //                    LOGI("uvc_yuyv2rgbx time: %f", (double) (c_end - c_start) / CLOCKS_PER_SEC);
 
@@ -610,6 +642,7 @@ void UVCPreview::do_preview(uvc_stream_ctrl_t *ctrl) {
                             recycle_frame(frame);
                         }
                     } else {
+                        uvc_stats_add(mStatistics, UVC_STAT_DECODE, 1);
                         recycle_frame(frame);
                     }
                     recycle_frame(frame_yuv);
@@ -865,10 +898,12 @@ void UVCPreview::do_capture_callback(JNIEnv *env, uvc_frame_t *frame) {
                     recycle_frame(frame);
                     if (UNLIKELY(b)) {
                         LOGW("failed to convert for callback frame");
+                        uvc_stats_add(mStatistics, UVC_STAT_CONVERT, 1);
                         goto SKIP;
                     }
                 } else {
                     LOGW("failed to allocate for callback frame");
+                    uvc_stats_add(mStatistics, UVC_STAT_CONVERT, 1);
                     callback_frame = frame;
                     goto SKIP;
                 }

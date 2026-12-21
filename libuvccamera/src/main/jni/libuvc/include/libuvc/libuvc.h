@@ -521,6 +521,8 @@ typedef struct uvc_stream_ctrl {
     uint16_t wDelay;
     uint32_t dwMaxVideoFrameSize;
     uint32_t dwMaxPayloadTransferSize;
+    /** Device value before host transfer-size fixups; not sent on the wire. */
+    uint32_t dwMaxPayloadTransferSizeOriginal;
     uint32_t dwClockFrequency;
     uint8_t bmFramingInfo;
     uint8_t bPreferredVersion;
@@ -969,6 +971,10 @@ uvc_error_t uvc_yuyv2rgb565(uvc_frame_t *in, uvc_frame_t *out);		// XXX
 uvc_error_t uvc_uyvy2rgb565(uvc_frame_t *in, uvc_frame_t *out);		// XXX
 uvc_error_t uvc_rgb2rgb565(uvc_frame_t *in, uvc_frame_t *out);		// XXX
 uvc_error_t uvc_any2rgb565(uvc_frame_t *in, uvc_frame_t *out);		// XXX
+
+/** Convert packed NV12 to packed RGBX using BT.601, full or limited range. */
+uvc_error_t uvc_nv122rgbx(uvc_frame_t *in, uvc_frame_t *out, uint8_t full_range);
+enum uvc_frame_format uvc_frame_format_for_guid(uint8_t guid[16]);
 
 uvc_error_t uvc_yuyv2rgbx(uvc_frame_t *in, uvc_frame_t *out);		// XXX
 uvc_error_t uvc_uyvy2rgbx(uvc_frame_t *in, uvc_frame_t *out);		// XXX
